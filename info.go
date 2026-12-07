@@ -22,6 +22,7 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 	rows, err := infoRows()
 	if err != nil {
 		log.Printf("info: %v", err)
+
 		http.Error(response, "Encoding failed", http.StatusInternalServerError)
 
 		return
@@ -43,7 +44,6 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 
 	var builder strings.Builder
 
-	builder.WriteString("decompression bomb configurations\n\n")
 	builder.WriteString("+--------------------+--------------+--------------+--------------+\n")
 	fmt.Fprintf(&builder, "| %-18s | %-12s | %-12s | %-12s |\n", "configuration", "transferred", "1 decode", "2 decodes")
 	builder.WriteString("+--------------------+--------------+--------------+--------------+\n")
@@ -58,10 +58,21 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 		fmt.Fprintf(&builder, "| %-18s | %-12s | %-12s | %-12s |\n", row.config, formatBytes(row.transferred), formatBytes(row.single), double)
 	}
 
+	scheme := "http"
+	host := listenAddress
+
+	if request.URL.Scheme != "" {
+		scheme = request.URL.Scheme
+	}
+
+	if request.URL.Host != "" {
+		host = request.URL.Host
+	}
+
 	builder.WriteString("+--------------------+--------------+--------------+--------------+\n")
-	fmt.Fprintf(&builder, "\nchained encodings supported by this browser: %s\n", yesNo(chainSupported))
-	fmt.Fprintf(&builder, "selected for this browser: %s\n", selected)
-	builder.WriteString("\nidentity is sent raw and single decode is the final size. For chained configurations, 1 decode is the intermediate stream and 2 decodes is the final size.\n")
+	fmt.Fprintf(&builder, "\nchain supported: %s\n", yesNo(chainSupported))
+	fmt.Fprintf(&builder, "selected: %s\n", selected)
+	fmt.Fprintf(&builder, "\npayload: %s://%s/data\n", scheme, host)
 
 	response.Header().Set("Content-Length", strconv.Itoa(builder.Len()))
 

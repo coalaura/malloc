@@ -31,119 +31,117 @@ type encodingCandidate struct {
 	allowedDefault bool
 }
 
-func payloadHandler() http.HandlerFunc {
-	return func(response http.ResponseWriter, request *http.Request) {
-		response.Header().Set("Vary", "Accept-Encoding, User-Agent")
-		response.Header().Set("Cache-Control", "no-store")
+func payloadHandler(response http.ResponseWriter, request *http.Request) {
+	response.Header().Set("Vary", "Accept-Encoding, User-Agent")
+	response.Header().Set("Cache-Control", "no-store")
 
-		kind, acceptable := selectEncoding(request.Header.Values("Accept-Encoding"))
+	kind, acceptable := selectEncoding(request.Header.Values("Accept-Encoding"))
 
-		if !acceptable {
-			http.Error(response, "No supported content encoding", http.StatusNotAcceptable)
+	if !acceptable {
+		http.Error(response, "No supported content encoding", http.StatusNotAcceptable)
 
-			return
+		return
+	}
+
+	// WebKit does not decode chained Content-Encoding, so only clients on
+	// an engine that does get a second layer. Identity is always raw.
+	chain := kind != identityEncoding && supportsChainedEncoding(request.UserAgent())
+
+	// Identity is sent raw, so cap its transfer instead of moving the
+	// whole payload.
+	var responseSize uint64
+
+	switch kind {
+	case brotliEncoding:
+		if chain {
+			responseSize = brotliChainPayloadSize
+		} else {
+			responseSize = brotliSinglePayloadSize
 		}
-
-		// WebKit does not decode chained Content-Encoding, so only clients on
-		// an engine that does get a second layer. Identity is always raw.
-		chain := kind != identityEncoding && supportsChainedEncoding(request.UserAgent())
-
-		// Identity is sent raw, so cap its transfer instead of moving the
-		// whole payload.
-		var responseSize uint64
-
-		switch kind {
-		case brotliEncoding:
-			if chain {
-				responseSize = brotliChainPayloadSize
-			} else {
-				responseSize = brotliSinglePayloadSize
-			}
-		case gzipEncoding:
-			if chain {
-				responseSize = gzipChainPayloadSize
-			} else {
-				responseSize = gzipSinglePayloadSize
-			}
-		case deflateEncoding:
-			if chain {
-				responseSize = deflateChainPayloadSize
-			} else {
-				responseSize = deflateSinglePayloadSize
-			}
-		default:
-			responseSize = identityPayloadSize
+	case gzipEncoding:
+		if chain {
+			responseSize = gzipChainPayloadSize
+		} else {
+			responseSize = gzipSinglePayloadSize
 		}
+	case deflateEncoding:
+		if chain {
+			responseSize = deflateChainPayloadSize
+		} else {
+			responseSize = deflateSinglePayloadSize
+		}
+	default:
+		responseSize = identityPayloadSize
+	}
 
-		response.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	response.Header().Set("Content-Type", "text/plain; charset=utf-8")
 
-		var (
-			body   []byte
-			length uint64
-			err    error
-		)
+	var (
+		body   []byte
+		length uint64
+		err    error
+	)
 
-		// Each compressed stream is tiny but still periodic, so a second pass
-		// over it shrinks the transfer by another order of magnitude.
-		switch kind {
-		case brotliEncoding:
-			if chain {
-				response.Header().Set("Content-Encoding", "br, br")
-				body, err = brotliChainPayload.get(responseSize, buildBrotliBrotliPayload)
-				length = uint64(len(body))
-			} else {
-				response.Header().Set("Content-Encoding", "br")
-				length = brotliEncodedSize(responseSize)
-			}
-		case gzipEncoding:
-			if chain {
-				response.Header().Set("Content-Encoding", "gzip, gzip")
-				body, err = gzipChainPayload.get(responseSize, buildGzipGzipPayload)
-			} else {
-				response.Header().Set("Content-Encoding", "gzip")
-				body, err = gzipSinglePayload.get(responseSize, buildGzipPayload)
-			}
-
+	// Each compressed stream is tiny but still periodic, so a second pass
+	// over it shrinks the transfer by another order of magnitude.
+	switch kind {
+	case brotliEncoding:
+		if chain {
+			response.Header().Set("Content-Encoding", "br, br")
+			body, err = brotliChainPayload.get(responseSize, buildBrotliBrotliPayload)
 			length = uint64(len(body))
-		case deflateEncoding:
-			if chain {
-				response.Header().Set("Content-Encoding", "deflate, deflate")
-				body, err = deflateChainPayload.get(responseSize, buildDeflateDeflatePayload)
-			} else {
-				response.Header().Set("Content-Encoding", "deflate")
-				body, err = deflateSinglePayload.get(responseSize, buildZlibPayload)
-			}
-
-			length = uint64(len(body))
-		default:
-			length = responseSize
+		} else {
+			response.Header().Set("Content-Encoding", "br")
+			length = brotliEncodedSize(responseSize)
+		}
+	case gzipEncoding:
+		if chain {
+			response.Header().Set("Content-Encoding", "gzip, gzip")
+			body, err = gzipChainPayload.get(responseSize, buildGzipGzipPayload)
+		} else {
+			response.Header().Set("Content-Encoding", "gzip")
+			body, err = gzipSinglePayload.get(responseSize, buildGzipPayload)
 		}
 
-		if err != nil {
-			log.Printf("build %d response: %v", kind, err)
-			http.Error(response, "Encoding failed", http.StatusInternalServerError)
-
-			return
+		length = uint64(len(body))
+	case deflateEncoding:
+		if chain {
+			response.Header().Set("Content-Encoding", "deflate, deflate")
+			body, err = deflateChainPayload.get(responseSize, buildDeflateDeflatePayload)
+		} else {
+			response.Header().Set("Content-Encoding", "deflate")
+			body, err = deflateSinglePayload.get(responseSize, buildZlibPayload)
 		}
 
-		response.Header().Set("Content-Length", strconv.FormatUint(length, 10))
+		length = uint64(len(body))
+	default:
+		length = responseSize
+	}
 
-		if request.Method == http.MethodHead {
-			return
-		}
+	if err != nil {
+		log.Printf("build %d response: %v", kind, err)
+		http.Error(response, "Encoding failed", http.StatusInternalServerError)
 
-		switch {
-		case kind == brotliEncoding && !chain:
-			err = writeBrotliPayload(response, responseSize)
-		case kind != identityEncoding:
-			_, err = response.Write(body)
-		default:
-			_, err = io.Copy(response, newPayloadReader(responseSize))
-		}
+		return
+	}
 
-		if err != nil {
-			log.Printf("write %d response: %v", kind, err)
-		}
+	response.Header().Set("Content-Length", strconv.FormatUint(length, 10))
+
+	if request.Method == http.MethodHead {
+		return
+	}
+
+	switch {
+	case kind == brotliEncoding && !chain:
+		err = writeBrotliPayload(response, responseSize)
+	case kind != identityEncoding:
+		_, err = response.Write(body)
+	default:
+		_, err = io.Copy(response, newPayloadReader(responseSize))
+	}
+
+	if err != nil {
+		log.Printf("write %d response: %v", kind, err)
 	}
 }
 

@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	listenAddress = ":6967"
+	listenAddress = "localhost:6967"
 
 	// Decoded sizes per encoding, chosen so the wire stays small and the first
 	// decode layer stays modest. Every size is the largest multiple of
@@ -43,8 +43,13 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	mux.Handle("/", payloadHandler())
-	mux.HandleFunc("GET /info", infoHandler)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/")
+		w.WriteHeader(http.StatusFound)
+	})
+
+	mux.HandleFunc("GET /", infoHandler)
+	mux.HandleFunc("GET /data", payloadHandler)
 
 	err := buildCompressedPayloads()
 	if err != nil {
@@ -59,7 +64,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("listening on http://localhost%s (up to %d decoded bytes per response)", listenAddress, brotliChainPayloadSize)
+	log.Printf("listening on http://%s (up to %d decoded bytes per response)", listenAddress, brotliChainPayloadSize)
 
 	err = server.ListenAndServe()
 	if err != nil {
