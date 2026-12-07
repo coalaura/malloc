@@ -1,9 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
-	"compress/zlib"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -20,8 +17,6 @@ const (
 	// 10-byte gzip header: magic, deflate, no flags, zero mtime, unknown OS.
 	gzipHeaderLength  = 10
 	gzipTrailerLength = 8
-	zlibHeaderLength  = 2
-	zlibTrailerLength = 4
 )
 
 // The body is a run of 258-byte matches at distance one. In a dynamic block
@@ -39,10 +34,16 @@ var codeLengthCodeLengths = [...]byte{
 type builderFunction func(size uint64) ([]byte, error)
 
 type compressedPayload struct {
-	once      sync.Once
-	data      []byte
-	err       error
-	innerSize uint64
+	once sync.Once
+	data []byte
+	err  error
+}
+
+type payloadConfiguration struct {
+	name   string
+	target *compressedPayload
+	size   uint64
+	build  builderFunction
 }
 
 var (
@@ -61,147 +62,46 @@ func (p *compressedPayload) get(size uint64, build builderFunction) ([]byte, err
 	return p.data, p.err
 }
 
-func (p *compressedPayload) set(data []byte, err error) {
-	p.once.Do(func() {
-		p.data = data
-		p.err = err
-	})
-}
-
-// warmDerived builds the single-layer stream once and derives the second layer
-// from those few bytes, so the full payload is only produced once.
-func warmDerived(name string, target *compressedPayload, size uint64, build builderFunction, compress func([]byte) ([]byte, error)) {
+func buildCompressedPayloads() error {
 	start := time.Now()
 
-	log.Printf("warm %s: building inner stream (%d bytes)", name, size)
+	log.Printf("building all compressed payloads")
 
-	inner, err := build(size)
-	if err != nil {
-		target.set(nil, err)
-		logWarmStage(name, "inner stream failed: "+err.Error(), start)
-
-		return
+	configurations := [...]payloadConfiguration{
+		{"br, br", &brotliChainPayload, brotliChainPayloadSize, buildBrotliBrotliPayload},
+		{"gzip, gzip", &gzipChainPayload, gzipChainPayloadSize, buildGzipGzipPayload},
+		{"deflate, deflate", &deflateChainPayload, deflateChainPayloadSize, buildDeflateDeflatePayload},
+		{"gzip", &gzipSinglePayload, gzipSinglePayloadSize, buildGzipPayload},
+		{"deflate", &deflateSinglePayload, deflateSinglePayloadSize, buildZlibPayload},
 	}
 
-	logWarmStage(name, fmt.Sprintf("inner stream built (%d bytes)", len(inner)), start)
-
-	log.Printf("warm %s: compressing inner stream", name)
-
-	outer, err := compress(inner)
-	if err != nil {
-		target.set(nil, err)
-		logWarmStage(name, "compression failed: "+err.Error(), start)
-
-		return
+	for _, configuration := range configurations {
+		err := buildPayload(configuration.name, configuration.target, configuration.size, configuration.build)
+		if err != nil {
+			return err
+		}
 	}
 
-	target.innerSize = uint64(len(inner))
-	target.set(outer, nil)
-	logWarmStage(name, fmt.Sprintf("ready (%d bytes)", len(outer)), start)
+	log.Printf("all payloads built after %s", time.Since(start).Round(time.Millisecond))
+
+	return nil
 }
 
-func warmSingle(name string, target *compressedPayload, size uint64, build builderFunction) {
+func buildPayload(name string, target *compressedPayload, size uint64, build builderFunction) error {
 	start := time.Now()
 
-	log.Printf("warm %s: building stream (%d bytes)", name, size)
+	log.Printf("building %s (%d bytes)", name, size)
 
 	body, err := target.get(size, build)
 	if err != nil {
-		logWarmStage(name, "failed: "+err.Error(), start)
+		log.Printf("building %s failed after %s: %v", name, time.Since(start).Round(time.Millisecond), err)
 
-		return
+		return err
 	}
 
-	logWarmStage(name, fmt.Sprintf("ready (%d bytes)", len(body)), start)
-}
+	log.Printf("built %s (%d wire bytes) after %s", name, len(body), time.Since(start).Round(time.Millisecond))
 
-func logWarmStage(name, stage string, start time.Time) {
-	log.Printf("warm %s: %s after %s", name, stage, time.Since(start).Round(time.Millisecond))
-}
-
-func warmCompressedPayloads() {
-	var group sync.WaitGroup
-
-	start := time.Now()
-
-	log.Printf("warm-up: building all compressed payloads")
-
-	group.Add(5)
-
-	go func() {
-		defer group.Done()
-
-		warmDerived("br, br", &brotliChainPayload, brotliChainPayloadSize, buildBrotliPayload, brotliCompress)
-	}()
-
-	go func() {
-		defer group.Done()
-
-		warmDerived("gzip, gzip", &gzipChainPayload, gzipChainPayloadSize, buildGzipPayload, gzipCompress)
-	}()
-
-	go func() {
-		defer group.Done()
-
-		warmDerived("deflate, deflate", &deflateChainPayload, deflateChainPayloadSize, buildZlibPayload, zlibCompress)
-	}()
-
-	go func() {
-		defer group.Done()
-
-		warmSingle("gzip", &gzipSinglePayload, gzipSinglePayloadSize, buildGzipPayload)
-	}()
-
-	go func() {
-		defer group.Done()
-
-		warmSingle("deflate", &deflateSinglePayload, deflateSinglePayloadSize, buildZlibPayload)
-	}()
-
-	group.Wait()
-	logWarmStage("all payloads", "warm-up complete", start)
-}
-
-func gzipCompress(data []byte) ([]byte, error) {
-	var buffer bytes.Buffer
-
-	writer, err := gzip.NewWriterLevel(&buffer, gzip.BestCompression)
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = writer.Write(data)
-	if err != nil {
-		return nil, err
-	}
-
-	err = writer.Close()
-	if err != nil {
-		return nil, err
-	}
-
-	return buffer.Bytes(), nil
-}
-
-func zlibCompress(data []byte) ([]byte, error) {
-	var buffer bytes.Buffer
-
-	writer, err := zlib.NewWriterLevel(&buffer, zlib.BestCompression)
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = writer.Write(data)
-	if err != nil {
-		return nil, err
-	}
-
-	err = writer.Close()
-	if err != nil {
-		return nil, err
-	}
-
-	return buffer.Bytes(), nil
+	return nil
 }
 
 func buildGzipPayload(size uint64) ([]byte, error) {
@@ -213,21 +113,236 @@ func buildZlibPayload(size uint64) ([]byte, error) {
 }
 
 func buildGzipGzipPayload(size uint64) ([]byte, error) {
-	inner, err := buildGzipPayload(size)
-	if err != nil {
-		return nil, err
-	}
-
-	return gzipCompress(inner)
+	return buildDeflateChainPayload(size, false)
 }
 
 func buildDeflateDeflatePayload(size uint64) ([]byte, error) {
-	inner, err := buildZlibPayload(size)
+	return buildDeflateChainPayload(size, true)
+}
+
+// buildDeflateChainPayload emits the outer stream directly. The inner stream is
+// one long run of identical bytes, so the outer only needs stored blocks around
+// the non-repeating bytes and distance-one copies for the run.
+func buildDeflateChainPayload(size uint64, zlibStream bool) ([]byte, error) {
+	prefix, suffix, runByte, runBytes, err := deflateInnerParts(size, zlibStream)
 	if err != nil {
 		return nil, err
 	}
 
-	return zlibCompress(inner)
+	innerLength := uint64(len(prefix)) + runBytes + uint64(len(suffix))
+
+	var checksum uint32
+
+	if zlibStream {
+		checksum = adler32Chain(prefix, runByte, runBytes, suffix)
+	} else {
+		checksum = crc32Chain(prefix, runByte, runBytes, suffix)
+	}
+
+	// A distance-one copy needs the first run byte already emitted. Move it
+	// into the stored prefix, which also makes the prefix end with runByte.
+	storedPrefix := prefix
+
+	if runBytes != 0 {
+		storedPrefix = make([]byte, len(prefix)+1)
+		copy(storedPrefix, prefix)
+		storedPrefix[len(prefix)] = runByte
+		runBytes--
+	}
+
+	matches := runBytes / deflateMatchLength
+	leftover := int(runBytes % deflateMatchLength)
+	tailLength := leftover + len(suffix)
+
+	capacity := len(storedPrefix) + int(matches)/4 + tailLength + 64
+	builder := deflateBuilder{data: make([]byte, 0, capacity)}
+
+	if zlibStream {
+		builder.writeBytes([]byte{0x78, 0x01})
+	} else {
+		builder.writeBytes(gzipHeader[:])
+	}
+
+	builder.writeStoredBlock(storedPrefix, false)
+	builder.writeDynamicHeader(false)
+
+	builder.putAlternating(matches * 2)
+	builder.put(0, 1)
+
+	// The tail block's header must start at the current bit position, so the
+	// dynamic block is ended without aligning.
+	builder.put(1, 1)
+	builder.put(0, 2)
+	builder.writeBytes(nil)
+	builder.put(uint32(tailLength), 16)
+	builder.put(uint32(uint16(tailLength)^0xffff), 16)
+
+	for range leftover {
+		builder.put(uint32(runByte), 8)
+	}
+
+	builder.writeBytes(suffix)
+
+	if zlibStream {
+		builder.writeBytes(binary.BigEndian.AppendUint32(nil, checksum))
+	} else {
+		builder.writeBytes(binary.LittleEndian.AppendUint32(nil, checksum))
+		builder.writeBytes(binary.LittleEndian.AppendUint32(nil, uint32(innerLength)))
+	}
+
+	if builder.err != nil {
+		return nil, builder.err
+	}
+
+	return builder.data, nil
+}
+
+// deflateInnerParts builds only the non-repeating parts of the inner stream.
+// The returned run is the byte that would fill runBytes middle bytes.
+func deflateInnerParts(size uint64, zlibStream bool) (prefix, suffix []byte, runByte byte, runBytes uint64, err error) {
+	err = validatePayloadSize(size)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+
+	prefixPayload := payloadPrefix(size)
+	body := size - uint64(len(prefixPayload))
+
+	if body%deflateMatchLength != 0 {
+		return nil, nil, 0, 0, fmt.Errorf("body length %d is not a multiple of %d", body, deflateMatchLength)
+	}
+
+	matches := body / deflateMatchLength
+	units := body / uint64(len(payloadUnit))
+
+	head := deflateBuilder{data: make([]byte, 0, len(prefixPayload)+512)}
+
+	if zlibStream {
+		head.writeBytes([]byte{0x78, 0x01})
+	} else {
+		head.writeBytes(gzipHeader[:])
+	}
+
+	head.writeStoredBlock([]byte(prefixPayload), false)
+	head.writeDynamicHeader(true)
+
+	if head.err != nil {
+		return nil, nil, 0, 0, head.err
+	}
+
+	totalBits := matches * 2
+	alignBits := uint64((8 - head.bitCount%8) % 8)
+
+	if totalBits < alignBits {
+		head.putAlternating(totalBits)
+		head.put(0, 1)
+		head.align()
+
+		if zlibStream {
+			checksum := adler32Repeated([]byte(prefixPayload), []byte(payloadUnit), units)
+			head.writeBytes(binary.BigEndian.AppendUint32(nil, checksum))
+		} else {
+			checksum := crc32Repeated([]byte(prefixPayload), []byte(payloadUnit), units)
+			head.writeBytes(binary.LittleEndian.AppendUint32(nil, checksum))
+			head.writeBytes(binary.LittleEndian.AppendUint32(nil, uint32(size)))
+		}
+
+		return head.data, nil, 0, 0, head.err
+	}
+
+	head.putAlternating(alignBits)
+	head.align()
+
+	runBytes = (totalBits - alignBits) / 8
+	remainder := (totalBits - alignBits) % 8
+
+	runByte = 0x55
+
+	if alignBits%2 != 0 {
+		runByte = 0xaa
+	}
+
+	tail := deflateBuilder{data: make([]byte, 0, 16)}
+
+	tail.putAlternating(remainder)
+	tail.put(0, 1)
+	tail.align()
+
+	if tail.err != nil {
+		return nil, nil, 0, 0, tail.err
+	}
+
+	prefix = head.data
+
+	if zlibStream {
+		checksum := adler32Repeated([]byte(prefixPayload), []byte(payloadUnit), units)
+		tail.writeBytes(binary.BigEndian.AppendUint32(nil, checksum))
+	} else {
+		checksum := crc32Repeated([]byte(prefixPayload), []byte(payloadUnit), units)
+		tail.writeBytes(binary.LittleEndian.AppendUint32(nil, checksum))
+		tail.writeBytes(binary.LittleEndian.AppendUint32(nil, uint32(size)))
+	}
+
+	if tail.err != nil {
+		return nil, nil, 0, 0, tail.err
+	}
+
+	return prefix, tail.data, runByte, runBytes, nil
+}
+
+func deflateInnerEncodedSize(size uint64, zlibStream bool) (uint64, error) {
+	prefix, suffix, _, runBytes, err := deflateInnerParts(size, zlibStream)
+	if err != nil {
+		return 0, err
+	}
+
+	return uint64(len(prefix)) + runBytes + uint64(len(suffix)), nil
+}
+
+func crc32Chain(prefix []byte, runByte byte, runLength uint64, suffix []byte) uint32 {
+	checksum := crc32.ChecksumIEEE(prefix)
+
+	if runLength != 0 {
+		runChecksum := crc32Repeated(nil, []byte{runByte}, runLength)
+		checksum = crc32Combine(checksum, runChecksum, runLength)
+	}
+
+	return crc32Combine(checksum, crc32.ChecksumIEEE(suffix), uint64(len(suffix)))
+}
+
+func adler32Chain(prefix []byte, runByte byte, runLength uint64, suffix []byte) uint32 {
+	var (
+		low  uint64 = 1
+		high uint64
+	)
+
+	for _, value := range prefix {
+		low = (low + uint64(value)) % adlerModulus
+		high = (high + low) % adlerModulus
+	}
+
+	if runLength != 0 {
+		first := runLength
+		second := runLength + 1
+
+		if first%2 == 0 {
+			first /= 2
+		} else {
+			second /= 2
+		}
+
+		triangular := (first % adlerModulus) * (second % adlerModulus) % adlerModulus
+		high = (high + (runLength%adlerModulus)*low) % adlerModulus
+		high = (high + uint64(runByte)%adlerModulus*triangular) % adlerModulus
+		low = (low + (runLength%adlerModulus)*(uint64(runByte)%adlerModulus)) % adlerModulus
+	}
+
+	for _, value := range suffix {
+		low = (low + uint64(value)) % adlerModulus
+		high = (high + low) % adlerModulus
+	}
+
+	return uint32(high<<16 | low)
 }
 
 func buildDeflateStream(size uint64, zlibStream bool) ([]byte, error) {
@@ -317,23 +432,39 @@ func (b *deflateBuilder) writeBytes(value []byte) {
 }
 
 func (b *deflateBuilder) writeDeflate(prefix []byte, matches uint64) {
-	// Non-final stored block holding the prefix, so the body starts at an
-	// exact distance of four and no literals need Huffman coding.
+	b.writeStoredBlock(prefix, false)
+	b.writeDynamicHeader(true)
+
+	b.putAlternating(matches * 2)
 	b.put(0, 1)
+}
+
+func (b *deflateBuilder) writeStoredBlock(value []byte, final bool) {
+	if final {
+		b.put(1, 1)
+	} else {
+		b.put(0, 1)
+	}
+
 	b.put(0, 2)
 	b.writeBytes(nil)
 
-	length := len(prefix)
+	length := len(value)
 	b.put(uint32(length), 16)
 	b.put(uint32(uint16(length)^0xffff), 16)
 
-	for _, value := range prefix {
-		b.put(uint32(value), 8)
+	b.writeBytes(value)
+}
+
+// writeDynamicHeader emits a block header with only symbols 256 (end), 285
+// (length 258) and distance code 0 (distance one) defined, each one bit wide.
+func (b *deflateBuilder) writeDynamicHeader(final bool) {
+	if final {
+		b.put(1, 1)
+	} else {
+		b.put(0, 1)
 	}
 
-	// Final dynamic block: only symbols 256 (end), 285 (length 258) and
-	// distance 0 (distance one) are defined, each with a one-bit code.
-	b.put(1, 1)
 	b.put(2, 2)
 	b.put(29, 5)
 	b.put(deflateMaxDistance-1, 5)
@@ -353,9 +484,6 @@ func (b *deflateBuilder) writeDeflate(prefix []byte, matches uint64) {
 	b.put(17, 7)
 	b.put(1, 2)
 	b.put(1, 2)
-
-	b.putAlternating(matches * 2)
-	b.put(0, 1)
 }
 
 // putAlternating writes count bits alternating one and zero, starting with

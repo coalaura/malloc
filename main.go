@@ -46,7 +46,10 @@ func main() {
 	mux.Handle("/", payloadHandler())
 	mux.HandleFunc("GET /info", infoHandler)
 
-	go warmCompressedPayloads()
+	err := buildCompressedPayloads()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	server := http.Server{
 		Addr:              listenAddress,
@@ -58,7 +61,7 @@ func main() {
 
 	log.Printf("listening on http://localhost%s (up to %d decoded bytes per response)", listenAddress, brotliChainPayloadSize)
 
-	err := server.ListenAndServe()
+	err = server.ListenAndServe()
 	if err != nil {
 		log.Fatal(err)
 	}

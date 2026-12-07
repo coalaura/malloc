@@ -18,21 +18,6 @@ type infoRow struct {
 	double      uint64
 }
 
-// innerSizeOrBuild uses the size recorded during warm-up, or measures it once
-// if the payload was built directly by a request before warm-up finished.
-func (p *compressedPayload) innerSizeOrBuild(size uint64, build builderFunction) (uint64, error) {
-	if p.innerSize != 0 {
-		return p.innerSize, nil
-	}
-
-	inner, err := build(size)
-	if err != nil {
-		return 0, err
-	}
-
-	return uint64(len(inner)), nil
-}
-
 func infoHandler(response http.ResponseWriter, request *http.Request) {
 	rows, err := infoRows()
 	if err != nil {
@@ -101,7 +86,7 @@ func infoRows() ([]infoRow, error) {
 		return nil, fmt.Errorf("gzip chain: %w", err)
 	}
 
-	gzipInnerSize, err := gzipChainPayload.innerSizeOrBuild(gzipChainPayloadSize, buildGzipPayload)
+	gzipInnerSize, err := deflateInnerEncodedSize(gzipChainPayloadSize, false)
 	if err != nil {
 		return nil, fmt.Errorf("gzip inner: %w", err)
 	}
@@ -111,7 +96,7 @@ func infoRows() ([]infoRow, error) {
 		return nil, fmt.Errorf("deflate chain: %w", err)
 	}
 
-	deflateInnerSize, err := deflateChainPayload.innerSizeOrBuild(deflateChainPayloadSize, buildZlibPayload)
+	deflateInnerSize, err := deflateInnerEncodedSize(deflateChainPayloadSize, true)
 	if err != nil {
 		return nil, fmt.Errorf("deflate inner: %w", err)
 	}
