@@ -1,0 +1,80 @@
+[Unit]
+Description=Malloc
+After=network-online.target
+Requires=network-online.target
+StartLimitBurst=10
+StartLimitIntervalSec=60
+
+[Service]
+Type=simple
+User=malloc
+Group=malloc
+
+WorkingDirectory=/var/m.alloc.cc
+ExecStart=/var/m.alloc.cc/malloc
+
+StandardOutput=journal
+StandardError=journal
+StandardInput=null
+
+# Filesystem Sandboxing
+ProtectSystem=strict
+ReadOnlyPaths=/var/m.alloc.cc
+NoExecPaths=/tmp /var/tmp -/dev/shm
+ProtectHome=yes
+PrivateTmp=yes
+PrivateMounts=yes
+UMask=0077
+
+# Kernel & Hardware Protection
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+SystemCallArchitectures=native
+
+# Process & Identity Isolation
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+PrivateIPC=yes
+PrivateUsers=no
+RestrictNamespaces=yes
+RemoveIPC=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=true
+KeyringMode=private
+CoredumpFilter=0
+
+# Memory Protection
+MemoryDenyWriteExecute=yes
+
+# Network Restriction
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+PrivateNetwork=no
+
+# Syscall Filtering
+CapabilityBoundingSet=
+SystemCallErrorNumber=EPERM
+SystemCallFilter=~@clock @cpu-emulation @debug @module @mount @obsolete @reboot @swap @resources @raw-io @privileged @keyring @pkey @memlock memfd_create
+NoExecPaths=-/bin -/usr/bin -/sbin -/usr/sbin -/usr/local/bin
+ExecPaths=/var/m.alloc.cc/malloc
+
+# Restart & Runtime
+Restart=on-failure
+RestartSec=3
+
+# Defaults
+LimitCORE=0
+LimitNOFILE=65536
+LimitNPROC=4096
+TimeoutStartSec=300
+TimeoutStopSec=300
+
+[Install]
+WantedBy=multi-user.target
