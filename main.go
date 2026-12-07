@@ -42,7 +42,9 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
+
 	mux.Handle("/", payloadHandler())
+	mux.HandleFunc("GET /info", infoHandler)
 
 	go warmCompressedPayloads()
 

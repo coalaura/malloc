@@ -7,7 +7,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"log"
 	"sync"
+	"time"
 )
 
 const (
@@ -37,9 +39,10 @@ var codeLengthCodeLengths = [...]byte{
 type builderFunction func(size uint64) ([]byte, error)
 
 type compressedPayload struct {
-	once sync.Once
-	data []byte
-	err  error
+	once      sync.Once
+	data      []byte
+	err       error
+	innerSize uint64
 }
 
 var (
@@ -67,53 +70,96 @@ func (p *compressedPayload) set(data []byte, err error) {
 
 // warmDerived builds the single-layer stream once and derives the second layer
 // from those few bytes, so the full payload is only produced once.
-func warmDerived(target *compressedPayload, size uint64, build builderFunction, compress func([]byte) ([]byte, error)) {
-	data, err := build(size)
+func warmDerived(name string, target *compressedPayload, size uint64, build builderFunction, compress func([]byte) ([]byte, error)) {
+	start := time.Now()
+
+	log.Printf("warm %s: building inner stream (%d bytes)", name, size)
+
+	inner, err := build(size)
 	if err != nil {
 		target.set(nil, err)
+		logWarmStage(name, "inner stream failed: "+err.Error(), start)
 
 		return
 	}
 
-	target.set(compress(data))
+	logWarmStage(name, fmt.Sprintf("inner stream built (%d bytes)", len(inner)), start)
+
+	log.Printf("warm %s: compressing inner stream", name)
+
+	outer, err := compress(inner)
+	if err != nil {
+		target.set(nil, err)
+		logWarmStage(name, "compression failed: "+err.Error(), start)
+
+		return
+	}
+
+	target.innerSize = uint64(len(inner))
+	target.set(outer, nil)
+	logWarmStage(name, fmt.Sprintf("ready (%d bytes)", len(outer)), start)
+}
+
+func warmSingle(name string, target *compressedPayload, size uint64, build builderFunction) {
+	start := time.Now()
+
+	log.Printf("warm %s: building stream (%d bytes)", name, size)
+
+	body, err := target.get(size, build)
+	if err != nil {
+		logWarmStage(name, "failed: "+err.Error(), start)
+
+		return
+	}
+
+	logWarmStage(name, fmt.Sprintf("ready (%d bytes)", len(body)), start)
+}
+
+func logWarmStage(name, stage string, start time.Time) {
+	log.Printf("warm %s: %s after %s", name, stage, time.Since(start).Round(time.Millisecond))
 }
 
 func warmCompressedPayloads() {
 	var group sync.WaitGroup
+
+	start := time.Now()
+
+	log.Printf("warm-up: building all compressed payloads")
 
 	group.Add(5)
 
 	go func() {
 		defer group.Done()
 
-		warmDerived(&gzipChainPayload, gzipChainPayloadSize, buildGzipPayload, gzipCompress)
+		warmDerived("br, br", &brotliChainPayload, brotliChainPayloadSize, buildBrotliPayload, brotliCompress)
 	}()
 
 	go func() {
 		defer group.Done()
 
-		warmDerived(&deflateChainPayload, deflateChainPayloadSize, buildZlibPayload, zlibCompress)
+		warmDerived("gzip, gzip", &gzipChainPayload, gzipChainPayloadSize, buildGzipPayload, gzipCompress)
 	}()
 
 	go func() {
 		defer group.Done()
 
-		warmDerived(&brotliChainPayload, brotliChainPayloadSize, buildBrotliPayload, brotliCompress)
+		warmDerived("deflate, deflate", &deflateChainPayload, deflateChainPayloadSize, buildZlibPayload, zlibCompress)
 	}()
 
 	go func() {
 		defer group.Done()
 
-		gzipSinglePayload.get(gzipSinglePayloadSize, buildGzipPayload)
+		warmSingle("gzip", &gzipSinglePayload, gzipSinglePayloadSize, buildGzipPayload)
 	}()
 
 	go func() {
 		defer group.Done()
 
-		deflateSinglePayload.get(deflateSinglePayloadSize, buildZlibPayload)
+		warmSingle("deflate", &deflateSinglePayload, deflateSinglePayloadSize, buildZlibPayload)
 	}()
 
 	group.Wait()
+	logWarmStage("all payloads", "warm-up complete", start)
 }
 
 func gzipCompress(data []byte) ([]byte, error) {
