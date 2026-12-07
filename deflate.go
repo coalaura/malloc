@@ -374,7 +374,18 @@ func adler32Repeated(prefix, unit []byte, count uint64) uint32 {
 		unitWeight = (unitWeight + uint64(len(unit)-index)*uint64(value)) % adlerModulus
 	}
 
-	triangular := (count * (count - 1) / 2) % adlerModulus
+	// count*(count-1)/2 overflows uint64 well before the 32 GiB payload, so
+	// halve one even factor before reducing.
+	triangularFirst := count
+	triangularSecond := count - 1
+
+	if triangularFirst%2 == 0 {
+		triangularFirst /= 2
+	} else {
+		triangularSecond /= 2
+	}
+
+	triangular := (triangularFirst % adlerModulus) * (triangularSecond % adlerModulus) % adlerModulus
 	repeats := count % adlerModulus
 	length := uint64(len(unit)) % adlerModulus
 

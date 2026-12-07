@@ -48,11 +48,31 @@ func payloadHandler() http.HandlerFunc {
 		// an engine that does get a second layer. Identity is always raw.
 		chain := kind != identityEncoding && supportsChainedEncoding(request.UserAgent())
 
-		// Identity is sent raw, so cap its transfer instead of moving 10 GiB.
-		responseSize := size
+		// Identity is sent raw, so cap its transfer instead of moving the
+		// whole payload.
+		var responseSize uint64
 
-		if kind == identityEncoding {
-			responseSize = min(size, identityPayloadSize)
+		switch kind {
+		case brotliEncoding:
+			if chain {
+				responseSize = brotliChainPayloadSize
+			} else {
+				responseSize = brotliSinglePayloadSize
+			}
+		case gzipEncoding:
+			if chain {
+				responseSize = gzipChainPayloadSize
+			} else {
+				responseSize = gzipSinglePayloadSize
+			}
+		case deflateEncoding:
+			if chain {
+				responseSize = deflateChainPayloadSize
+			} else {
+				responseSize = deflateSinglePayloadSize
+			}
+		default:
+			responseSize = identityPayloadSize
 		}
 
 		response.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -69,7 +89,7 @@ func payloadHandler() http.HandlerFunc {
 		case brotliEncoding:
 			if chain {
 				response.Header().Set("Content-Encoding", "br, br")
-				body, err = brotliBrotliPayload.get(responseSize, buildBrotliBrotliPayload)
+				body, err = brotliChainPayload.get(responseSize, buildBrotliBrotliPayload)
 				length = uint64(len(body))
 			} else {
 				response.Header().Set("Content-Encoding", "br")
@@ -78,20 +98,20 @@ func payloadHandler() http.HandlerFunc {
 		case gzipEncoding:
 			if chain {
 				response.Header().Set("Content-Encoding", "gzip, gzip")
-				body, err = gzipGzipPayload.get(responseSize, buildGzipGzipPayload)
+				body, err = gzipChainPayload.get(responseSize, buildGzipGzipPayload)
 			} else {
 				response.Header().Set("Content-Encoding", "gzip")
-				body, err = gzipPayload.get(responseSize, buildGzipPayload)
+				body, err = gzipSinglePayload.get(responseSize, buildGzipPayload)
 			}
 
 			length = uint64(len(body))
 		case deflateEncoding:
 			if chain {
 				response.Header().Set("Content-Encoding", "deflate, deflate")
-				body, err = deflateDeflatePayload.get(responseSize, buildDeflateDeflatePayload)
+				body, err = deflateChainPayload.get(responseSize, buildDeflateDeflatePayload)
 			} else {
 				response.Header().Set("Content-Encoding", "deflate")
-				body, err = deflatePayload.get(responseSize, buildZlibPayload)
+				body, err = deflateSinglePayload.get(responseSize, buildZlibPayload)
 			}
 
 			length = uint64(len(body))
