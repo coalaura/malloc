@@ -10,7 +10,7 @@ const (
 	// One repeated unit compresses to the longest possible match at a fixed
 	// short distance, so the body costs the fewest bits to transfer while
 	// still decoding to the full size.
-	payloadUnit = "aaaa"
+	payloadUnit = "    "
 
 	payloadUnitLength = len(payloadUnit)
 	// Align the repeated body to the least common multiple of the unit length

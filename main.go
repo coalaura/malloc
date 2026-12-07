@@ -44,6 +44,12 @@ func main() {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead:
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+
 		w.Header().Set("Location", "/")
 		w.WriteHeader(http.StatusFound)
 	})

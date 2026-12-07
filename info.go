@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	_ "embed"
 	"fmt"
 	"io"
 	"log"
@@ -18,7 +20,23 @@ type infoRow struct {
 	double      uint64
 }
 
+var (
+	//go:embed info.html
+	infoHTML []byte
+
+	infoPre    = []byte("<pre>")
+	infoPreIdx = bytes.Index(infoHTML, infoPre) + len(infoPre)
+)
+
 func infoHandler(response http.ResponseWriter, request *http.Request) {
+	if infoPreIdx == -1 {
+		log.Println("info: missing content <pre>")
+
+		http.Error(response, "render failed", http.StatusInternalServerError)
+
+		return
+	}
+
 	rows, err := infoRows()
 	if err != nil {
 		log.Printf("info: %v", err)
@@ -30,7 +48,7 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 
 	response.Header().Set("Vary", "Accept-Encoding, User-Agent")
 	response.Header().Set("Cache-Control", "no-store")
-	response.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	response.Header().Set("Content-Type", "text/html; charset=utf-8")
 
 	kind, acceptable := selectEncoding(request.Header.Values("Accept-Encoding"))
 	chainSupported := supportsChainedEncoding(request.UserAgent())
@@ -43,6 +61,10 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 	}
 
 	var builder strings.Builder
+
+	builder.Grow(len(infoHTML))
+
+	builder.Write(infoHTML[:infoPreIdx])
 
 	builder.WriteString("+--------------------+--------------+--------------+--------------+\n")
 	fmt.Fprintf(&builder, "| %-18s | %-12s | %-12s | %-12s |\n", "configuration", "transferred", "1 decode", "2 decodes")
@@ -72,7 +94,9 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 	builder.WriteString("+--------------------+--------------+--------------+--------------+\n")
 	fmt.Fprintf(&builder, "\nchain supported: %s\n", yesNo(chainSupported))
 	fmt.Fprintf(&builder, "selected: %s\n", selected)
-	fmt.Fprintf(&builder, "\npayload: %s://%s/data\n", scheme, host)
+	fmt.Fprintf(&builder, "\npayload: <a href=\"%s://%s/data\" target=\"_blank\">%s://%s/data</a>\n", scheme, host, scheme, host)
+
+	builder.Write(infoHTML[infoPreIdx:])
 
 	response.Header().Set("Content-Length", strconv.Itoa(builder.Len()))
 
