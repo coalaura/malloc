@@ -33,7 +33,7 @@ jobs:
           arch: ${{ matrix.arch }}
           optimization: compatible
           generate: false
-          output: dist/bomb-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.os == 'windows' && '.exe' || '' }}
+          output: dist/malloc-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.os == 'windows' && '.exe' || '' }}
 
       - name: Sign
         id: sign
@@ -49,7 +49,7 @@ jobs:
       - name: Upload binary
         uses: actions/upload-artifact@v7
         with:
-          name: signed-bomb-${{ matrix.os }}-${{ matrix.arch }}
+          name: signed-malloc-${{ matrix.os }}-${{ matrix.arch }}
           path: ${{ steps.sign.outputs.path }}
           if-no-files-found: error
 
@@ -66,13 +66,13 @@ jobs:
       - name: Download binaries
         uses: actions/download-artifact@v8
         with:
-          pattern: signed-bomb-*
+          pattern: signed-malloc-*
           merge-multiple: true
           path: dist
 
       - name: Generate checksums
         working-directory: dist
-        run: sha256sum -b bomb-* > SHA256SUMS
+        run: sha256sum -b malloc-* > SHA256SUMS
 
       - name: Attest binaries
         uses: actions/attest@v4
@@ -84,7 +84,7 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: |
-            dist/bomb-*
+            dist/malloc-*
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true
