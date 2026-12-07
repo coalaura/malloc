@@ -4,9 +4,12 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -80,21 +83,12 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 		fmt.Fprintf(&builder, "| %-18s | %-12s | %-12s | %-12s |\n", row.config, formatBytes(row.transferred), formatBytes(row.single), double)
 	}
 
-	scheme := "http"
-	host := listenAddress
-
-	if request.URL.Scheme != "" {
-		scheme = request.URL.Scheme
-	}
-
-	if request.URL.Host != "" {
-		host = request.URL.Host
-	}
+	payloadURL := html.EscapeString(infoPayloadURL(request))
 
 	builder.WriteString("+--------------------+--------------+--------------+--------------+\n")
 	fmt.Fprintf(&builder, "\nchain supported: %s\n", yesNo(chainSupported))
 	fmt.Fprintf(&builder, "selected: %s\n", selected)
-	fmt.Fprintf(&builder, "\npayload: <a href=\"%s://%s/data\" target=\"_blank\">%s://%s/data</a>\n", scheme, host, scheme, host)
+	fmt.Fprintf(&builder, "\npayload: <a href=\"%s\" target=\"_blank\">%s</a>\n", payloadURL, payloadURL)
 
 	builder.Write(infoHTML[infoPreIdx:])
 
@@ -108,6 +102,45 @@ func infoHandler(response http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		log.Printf("info write: %v", err)
 	}
+}
+
+func infoPayloadURL(request *http.Request) string {
+	scheme := "http"
+	host := request.Host
+
+	if request.TLS != nil || request.URL.Scheme == "https" {
+		scheme = "https"
+	}
+
+	peer, err := netip.ParseAddrPort(request.RemoteAddr)
+	if err == nil && peer.Addr().IsLoopback() {
+		// Only local proxies are trusted to supply the public origin.
+		forwardedProto, _, _ := strings.Cut(request.Header.Get("X-Forwarded-Proto"), ",")
+		forwardedProto = strings.TrimSpace(forwardedProto)
+
+		if forwardedProto == "http" || forwardedProto == "https" {
+			scheme = forwardedProto
+		}
+
+		forwardedHost, _, _ := strings.Cut(request.Header.Get("X-Forwarded-Host"), ",")
+		forwardedHost = strings.TrimSpace(forwardedHost)
+
+		if forwardedHost != "" {
+			host = forwardedHost
+		}
+	}
+
+	if host == "" {
+		host = listenAddress
+	}
+
+	payloadURL := url.URL{
+		Scheme: scheme,
+		Host:   host,
+		Path:   "/data",
+	}
+
+	return payloadURL.String()
 }
 
 func infoRows() ([]infoRow, error) {
